@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Popcat Realtime Game</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Kanit:wght@400;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Kanit', sans-serif;
+            overflow: hidden;
+            background-color: #f3f4f6;
+            touch-action: manipulation;
+        }
+        .popcat-container {
+            user-select: none;
+            -webkit-tap-highlight-color: transparent;
+        }
+        .cat-img {
+            transition: transform 0.05s;
+            max-width: 80vw;
+            max-height: 60vh;
+        }
+        .pop-animation {
+            transform: scale(0.95);
+        }
+        .score-float {
+            position: absolute;
+            pointer-events: none;
+            animation: floatUp 0.6s ease-out forwards;
+            font-weight: bold;
+            color: #4f46e5;
+            font-size: 1.5rem;
+            z-index: 50;
+        }
+        @keyframes floatUp {
+            0% { transform: translateY(0); opacity: 1; }
+            100% { transform: translateY(-100px); opacity: 0; }
+        }
+    </style>
+</head>
+<body class="flex flex-col items-center justify-between h-screen py-10">
+
+    <!-- Header Section -->
+    <div class="text-center z-10 w-full px-4">
+        <h1 class="text-4xl font-bold text-gray-800 mb-2">POPCAT</h1>
+        <div class="flex flex-col md:flex-row gap-4 justify-center items-center">
+            <div class="bg-white px-6 py-3 rounded-2xl shadow-lg border-b-4 border-indigo-500 w-full max-w-xs">
+                <p class="text-xs text-gray-400 uppercase tracking-widest font-bold">Global Total</p>
+                <p id="global-score" class="text-4xl font-black text-indigo-600">0</p>
+            </div>
+            <div class="bg-white px-6 py-3 rounded-2xl shadow-lg border-b-4 border-pink-500 w-full max-w-xs">
+                <p class="text-xs text-gray-400 uppercase tracking-widest font-bold">Your Clicks</p>
+                <p id="local-score" class="text-4xl font-black text-pink-500">0</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- Cat Area -->
+    <div id="cat-trigger" class="popcat-container relative flex flex-1 items-center justify-center cursor-pointer w-full">
+        <img id="cat-img" 
+             src="https://popcat.click/img/p.19c44909.png" 
+             alt="Cat" 
+             class="cat-img object-contain"
+             onerror="this.src='https://api.dicebear.com/7.x/bottts/svg?seed=cat'">
+    </div>
+
+    <!-- Footer -->
+    <div class="text-gray-400 text-sm mb-4 px-4 text-center">
+        คะแนนของคุณจะถูกบันทึกอัตโนมัติภายใต้ User ID: <span id="user-display" class="font-mono text-[10px]">...</span>
+    </div>
+
+    <!-- Audio -->
+    <audio id="pop-sound" src="https://www.myinstants.com/media/sounds/pop_1.mp3" preload="auto"></audio>
+
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, onSnapshot, updateDoc, increment, setDoc, getDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        const firebaseConfig = JSON.parse(__firebase_config);
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'popcat-v2';
+
+        const imgClose = "https://popcat.click/img/p.19c44909.png";
+        const imgOpen = "https://popcat.click/img/op.35414605.png";
+        const catEl = document.getElementById('cat-img');
+        const trigger = document.getElementById('cat-trigger');
+        const popSound = document.getElementById('pop-sound');
+        const globalScoreEl = document.getElementById('global-score');
+        const localScoreEl = document.getElementById('local-score');
+        const userDisplay = document.getElementById('user-display');
+
+        let localClicks = 0;
+        let user = null;
+        let userDocRef = null;
+        const globalDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'counters', 'global');
+
+        // 1. Auth & Initial Load
+        const initAuth = async () => {
+            try {
+                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                    await signInWithCustomToken(auth, __initial_auth_token);
+                } else {
+                    await signInAnonymously(auth);
+                }
+            } catch (error) {
+                console.error("Auth Error:", error);
+            }
+        };
+
+        initAuth();
+
+        onAuthStateChanged(auth, async (currentUser) => {
+            user = currentUser;
+            if (user) {
+                userDisplay.innerText = user.uid;
+                userDocRef = doc(db, 'artifacts', appId, 'users', user.uid, 'stats', 'clicks');
+                
+                // Fetch existing personal score
+                try {
+                    const userSnap = await getDoc(userDocRef);
+                    if (userSnap.exists()) {
+                        localClicks = userSnap.data().count || 0;
+                        localScoreEl.innerText = localClicks.toLocaleString();
+                    } else {
+                        await setDoc(userDocRef, { count: 0 });
+                    }
+                } catch (e) {
+                    console.error("Error loading user data:", e);
+                }
+
+                setupRealtime();
+            }
+        });
+
+        // 2. Realtime Listener for Global Score
+        function setupRealtime() {
+            onSnapshot(globalDocRef, (docSnap) => {
+                if (docSnap.exists()) {
+                    globalScoreEl.innerText = (docSnap.data().count || 0).toLocaleString();
+                } else {
+                    setDoc(globalDocRef, { count: 0 }).catch(() => {});
+                }
+            }, (err) => console.error("Snapshot Error:", err));
+        }
+
+        // 3. Interaction & Persistence
+        async function handlePop(e) {
+            if (!user) return;
+
+            // Visuals
+            catEl.src = imgOpen;
+            catEl.classList.add('pop-animation');
+            popSound.currentTime = 0;
+            popSound.play().catch(() => {});
+
+            localClicks++;
+            localScoreEl.innerText = localClicks.toLocaleString();
+            createFloatingScore(e);
+
+            // Sync with Cloud
+            try {
+                // Update Global
+                updateDoc(globalDocRef, { count: increment(1) }).catch(() => {
+                    setDoc(globalDocRef, { count: increment(1) }, { merge: true });
+                });
+
+                // Update Personal (This prevents data loss on refresh)
+                updateDoc(userDocRef, { count: increment(1) }).catch(() => {
+                    setDoc(userDocRef, { count: increment(1) }, { merge: true });
+                });
+            } catch (err) {
+                console.error("Sync Error:", err);
+            }
+
+            setTimeout(() => {
+                catEl.src = imgClose;
+                catEl.classList.remove('pop-animation');
+            }, 80);
+        }
+
+        function createFloatingScore(e) {
+            const span = document.createElement('span');
+            span.className = 'score-float';
+            span.innerText = '+1';
+            const x = e.clientX || (e.touches ? e.touches[0].clientX : window.innerWidth / 2);
+            const y = e.clientY || (e.touches ? e.touches[0].clientY : window.innerHeight / 2);
+            span.style.left = `${x}px`;
+            span.style.top = `${y}px`;
+            document.body.appendChild(span);
+            setTimeout(() => span.remove(), 600);
+        }
+
+        trigger.addEventListener('mousedown', (e) => { e.preventDefault(); handlePop(e); });
+        trigger.addEventListener('touchstart', (e) => { e.preventDefault(); handlePop(e); }, { passive: false });
+
+    </script>
+</body>
+</html>
